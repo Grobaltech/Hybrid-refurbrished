@@ -1,114 +1,141 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { supabase } from '@/lib/supabase'
+import { ref } from 'vue'
 
-type SmsStatus = { configured:boolean; environment:string; senderIdConfigured:boolean; historyCount:number; staffCount:number; provider:string }
-type SmsLog = { id:string; recipient_phone:string; message:string; provider_status:string; created_at:string }
-const status = ref<SmsStatus | null>(null)
-const history = ref<SmsLog[]>([])
-const message = ref('')
-const loading = ref(true)
-const sending = ref(false)
-const errorMessage = ref('')
-const successMessage = ref('')
-const remaining = computed(() => 1500 - message.value.length)
-const timeLabel = (value:string) => new Date(value).toLocaleString()
+type SmsOverview = {
+  available_messages: number
+  purchased_messages: number
+  sent_messages: number
+  currency?: string
+}
+type SmsTransaction = {
+  id: string
+  quantity: number
+  amount?: number
+  currency?: string
+  reference?: string
+  status: string
+  created_at: string
+}
+type SmsLog = {
+  id: string
+  recipient: string
+  message: string
+  status: string
+  created_at: string
+}
 
-async function loadData() {
-  loading.value = true
-  errorMessage.value = ''
-  try {
-    const { data, error } = await supabase.functions.invoke('sms-center', { body: { action: 'status' } })
-    if (error) throw error
-    status.value = data as SmsStatus
-    const { data: rows, error: historyError } = await supabase.from('sms_messages')
-      .select('id,recipient_phone,message,provider_status,created_at')
-      .order('created_at', { ascending:false }).limit(30)
-    if (historyError) throw historyError
-    history.value = rows || []
-  } catch (e:any) {
-    errorMessage.value = e.message || 'Could not load the SMS Centre.'
-  } finally { loading.value = false }
+const overview = ref<SmsOverview | null>(null)
+const purchases = ref<SmsTransaction[]>([])
+const messages = ref<SmsLog[]>([])
+const loading = ref(false)
+const activeTab = ref<'messages' | 'purchases'>('messages')
+const integrationMessage = ref('The Grobaltech SMS Centre API has not yet been connected to this Hybrid deployment.')
+const lastUpdated = ref('')
+
+/**
+ * Central SMS integration contract:
+ * GET account overview -> { available_messages, purchased_messages, sent_messages }
+ * GET purchase history -> SmsTransaction[]
+ * GET message history -> SmsLog[]
+ * POST send -> { recipient(s), message, idempotency_key }
+ *
+ * All calls must be made by a Supabase Edge Function using server-side
+ * Grobaltech credentials. Never call the central API with a secret from
+ * the browser. The exact routes/authentication are intentionally not guessed.
+ */
+async function refreshAccount() {
+  // Deliberately do not call the legacy Africa's Talking function or infer
+  // balances from local sms_messages. Await the official Grobaltech API contract.
+  overview.value = null
+  purchases.value = []
+  messages.value = []
+  lastUpdated.value = ''
 }
-async function sendBroadcast() {
-  errorMessage.value = ''
-  successMessage.value = ''
-  if (!message.value.trim()) { errorMessage.value = 'Write a message first.'; return }
-  if (!window.confirm('Send this SMS only to active staff members who have opted in to SMS updates?')) return
-  sending.value = true
-  try {
-    const { data, error } = await supabase.functions.invoke('sms-center', {
-      body: { action:'send_staff_broadcast', message:message.value.trim() }
-    })
-    if (error) throw error
-    if (data?.error) throw new Error(data.error)
-    successMessage.value = data.message || 'SMS request submitted.'
-    message.value = ''
-    await loadData()
-  } catch (e:any) {
-    errorMessage.value = e.message || 'SMS could not be sent.'
-  } finally { sending.value = false }
+function formatDate(value: string) {
+  return new Date(value).toLocaleString()
 }
-onMounted(loadData)
+function formatAmount(item: SmsTransaction) {
+  if (item.amount == null) return '—'
+  return new Intl.NumberFormat(undefined, { style: 'currency', currency: item.currency || 'UGX', maximumFractionDigits: 0 }).format(item.amount)
+}
 </script>
 
 <template>
-  <section class="sms-page">
-    <header class="page-heading">
-      <div><h1>SMS Centre</h1><p>Send important shop updates to staff who have explicitly opted in.</p></div>
-      <button class="btn" :disabled="loading" @click="loadData">↻ Refresh</button>
+  <section class="sms-page space-y-6">
+    <header class="page-heading flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-2xl font-bold">SMS Centre</h1>
+        <p class="text-sm text-slate-500">Your shop's SMS account, credits and delivery activity.</p>
+      </div>
+      <button class="btn" :disabled="loading" @click="refreshAccount">↻ Refresh account</button>
     </header>
 
-    <div v-if="errorMessage" class="alert">{{ errorMessage }}</div>
-    <div v-if="successMessage" class="success">{{ successMessage }}</div>
-
-    <div class="sms-stat-grid">
-      <article class="panel sms-stat"><span>Gateway</span><strong>Africa's Talking</strong><small>{{ status?.configured ? 'Credentials detected' : 'Credentials not connected' }}</small></article>
-      <article class="panel sms-stat"><span>Environment</span><strong>{{ status?.environment || '—' }}</strong><small>{{ status?.environment === 'production' ? 'Live SMS' : 'Sandbox testing' }}</small></article>
-      <article class="panel sms-stat"><span>Staff accounts</span><strong>{{ status?.staffCount ?? '—' }}</strong><small>Active managers and cashiers</small></article>
-      <article class="panel sms-stat"><span>Messages logged</span><strong>{{ status?.historyCount ?? '—' }}</strong><small>SMS history for this shop</small></article>
+    <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+      <strong>Central SMS connection pending</strong>
+      <p class="mt-1">{{ integrationMessage }}</p>
+      <p class="mt-1">Your account figures will appear here once Grobaltech provides the API endpoint and access credentials. No sample or locally calculated balances are shown.</p>
     </div>
 
-    <div class="sms-content-grid">
-      <article class="panel sms-compose">
-        <div class="sms-section-heading"><div><h2>Send staff announcement</h2><p>Recipients must have a valid Ugandan phone number and SMS consent enabled in My Profile.</p></div><span class="sms-icon">✉</span></div>
-        <label class="sms-field-label" for="sms-message">Message</label>
-        <textarea id="sms-message" v-model="message" class="field sms-message-box" maxlength="1500" rows="7" placeholder="Write your staff announcement here..."></textarea>
-        <div class="sms-compose-footer"><small :class="{ 'sms-count-warning': remaining < 100 }">{{ message.length }} / 1,500 characters</small><button class="btn primary" :disabled="sending || !message.trim() || !status?.configured" @click="sendBroadcast">{{ sending ? 'Submitting…' : 'Send to opted-in staff' }}</button></div>
-        <p class="sms-footnote">Sending is restricted to opted-in staff in this shop. Customer marketing messages are not enabled until customer consent is captured separately.</p>
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <article class="panel rounded-xl border p-5">
+        <p class="text-sm text-slate-500">Available messages</p>
+        <p class="mt-2 text-3xl font-bold">{{ overview ? overview.available_messages.toLocaleString() : '—' }}</p>
+        <p class="mt-1 text-xs text-slate-500">Credits currently available to this shop</p>
       </article>
-
-      <aside class="panel sms-setup">
-        <div class="sms-section-heading"><div><h2>Gateway setup</h2><p>Secure server-side credentials</p></div><span class="sms-icon">⌘</span></div>
-        <div class="sms-setup-status"><span class="sms-status-dot" :class="{ 'is-ready':status?.configured }"></span><strong>{{ status?.configured ? 'Gateway credentials detected' : 'Connect your API credentials' }}</strong></div>
-        <p>API credentials must be stored as Supabase Edge Function secrets. They are never placed in the browser or database.</p>
-        <ol>
-          <li>Open your Supabase project.</li>
-          <li>Go to <strong>Edge Functions → Secrets</strong>.</li>
-          <li>Add the secret names shown below.</li>
-          <li>Use <strong>sandbox</strong> first, then switch to production when your live account is ready.</li>
-        </ol>
-        <div class="sms-secret-list">
-          <code>AT_API_KEY</code>
-          <code>AT_USERNAME</code>
-          <code>AT_ENV</code>
-          <code>AT_SENDER_ID</code> <small>Optional until sender ID is approved</small>
-        </div>
-        <p class="sms-footnote">For sandbox, use the username <strong>sandbox</strong> and the sandbox API key. For live delivery, use the username and key from your production application.</p>
-        <a href="https://help.africastalking.com/en/articles/2258472-how-do-i-start-sending-messages" target="_blank" rel="noreferrer">Africa's Talking setup guide ↗</a>
-      </aside>
+      <article class="panel rounded-xl border p-5">
+        <p class="text-sm text-slate-500">Purchased messages</p>
+        <p class="mt-2 text-3xl font-bold">{{ overview ? overview.purchased_messages.toLocaleString() : '—' }}</p>
+        <p class="mt-1 text-xs text-slate-500">Total SMS credits purchased</p>
+      </article>
+      <article class="panel rounded-xl border p-5">
+        <p class="text-sm text-slate-500">Messages sent</p>
+        <p class="mt-2 text-3xl font-bold">{{ overview ? overview.sent_messages.toLocaleString() : '—' }}</p>
+        <p class="mt-1 text-xs text-slate-500">Messages consumed by this shop</p>
+      </article>
     </div>
 
-    <article class="panel sms-history">
-      <div class="sms-section-heading"><div><h2>Recent SMS activity</h2><p>Latest messages submitted by this shop.</p></div></div>
-      <div v-if="loading" class="sms-empty">Loading SMS activity…</div>
-      <div v-else-if="!history.length" class="sms-empty">No SMS messages have been sent yet.</div>
-      <div v-else class="sms-table-wrap">
-        <table class="data-table sms-table">
-          <thead><tr><th>Date</th><th>Recipient</th><th>Message</th><th>Provider status</th></tr></thead>
-          <tbody><tr v-for="item in history" :key="item.id"><td>{{ timeLabel(item.created_at) }}</td><td>{{ item.recipient_phone }}</td><td class="sms-message-cell">{{ item.message }}</td><td><span class="sms-status-pill">{{ item.provider_status }}</span></td></tr></tbody>
+    <div class="panel rounded-xl border p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-semibold">SMS account activity</h2>
+          <p class="text-sm text-slate-500">Purchases and individual message delivery records from Grobaltech.</p>
+        </div>
+        <div class="flex gap-2">
+          <button class="btn" :class="{ 'primary': activeTab === 'messages' }" @click="activeTab = 'messages'">Sending history</button>
+          <button class="btn" :class="{ 'primary': activeTab === 'purchases' }" @click="activeTab = 'purchases'">Purchase history</button>
+        </div>
+      </div>
+
+      <div v-if="activeTab === 'messages'" class="mt-4 overflow-x-auto">
+        <table class="data-table w-full">
+          <thead><tr><th>Date</th><th>Recipient</th><th>Message</th><th>Delivery status</th></tr></thead>
+          <tbody>
+            <tr v-for="item in messages" :key="item.id">
+              <td>{{ formatDate(item.created_at) }}</td><td>{{ item.recipient }}</td><td>{{ item.message }}</td><td>{{ item.status }}</td>
+            </tr>
+            <tr v-if="!messages.length"><td colspan="4" class="py-8 text-center text-slate-500">Sending history will appear when the central API is connected.</td></tr>
+          </tbody>
         </table>
       </div>
-    </article>
+
+      <div v-else class="mt-4 overflow-x-auto">
+        <table class="data-table w-full">
+          <thead><tr><th>Date</th><th>Messages purchased</th><th>Amount</th><th>Reference</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr v-for="item in purchases" :key="item.id">
+              <td>{{ formatDate(item.created_at) }}</td><td>{{ item.quantity.toLocaleString() }}</td><td>{{ formatAmount(item) }}</td><td>{{ item.reference || '—' }}</td><td>{{ item.status }}</td>
+            </tr>
+            <tr v-if="!purchases.length"><td colspan="5" class="py-8 text-center text-slate-500">Purchase history will appear when the central API is connected.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel rounded-xl border p-5">
+      <h2 class="text-lg font-semibold">Send SMS</h2>
+      <p class="mt-1 text-sm text-slate-500">Sending will be enabled through Grobaltech's API after the account balance and send endpoints are connected. Each send will be checked against this shop's available credits.</p>
+      <button class="btn primary mt-4" disabled title="Waiting for the Grobaltech SMS API">Sending temporarily unavailable</button>
+    </div>
+    <p v-if="lastUpdated" class="text-xs text-slate-400">Last updated: {{ lastUpdated }}</p>
   </section>
 </template>
