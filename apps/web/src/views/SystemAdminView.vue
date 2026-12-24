@@ -32,7 +32,8 @@ onMounted(async()=>{try{const {data:{user},error:userError}=await supabase.auth.
       <a class="system-nav active" href="/system-admin"><span>◫</span> Overview</a>
       <a class="system-nav" href="/system-settings"><span>⚙</span> Shop setting options</a>
       <div class="sidebar-caption spaced">MANAGEMENT</div>
-      <a class="system-nav" href="#accounts"><span>♙</span> Account management</a>\n      <a class="system-nav" href="#shops"><span>▣</span> Shop setup</a>
+      <a class="system-nav" href="#accounts"><span>♙</span> Account management</a>
+      <a class="system-nav" href="#shops"><span>▣</span> Shop setup</a>
       <a class="system-nav" href="#directors"><span>♙</span> Shop directors</a>
       <a class="system-nav" href="#access"><span>⌘</span> Security & access</a>
       <a class="system-nav" href="#activity"><span>◷</span> Activity logs</a>
